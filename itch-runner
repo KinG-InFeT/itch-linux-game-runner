@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""Start the itch Linux Game Runner from a source checkout."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from itchrunner.ui import main  # noqa: E402
+
+sys.exit(main())

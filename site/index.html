@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>itch Linux Game Runner: Windows itch.io games on Ubuntu</title>
+<meta name="description" content="Free, open source app for Ubuntu: sign in to itch.io, download the games you own and run the Windows-only ones through Proton. No Steam required.">
+<meta name="author" content="Vincenzo Luongo">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<meta name="theme-color" content="#e8560f">
+<link rel="canonical" href="https://itch-runner.luongovincenzo.it/">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="itch Linux Game Runner">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="https://itch-runner.luongovincenzo.it/">
+<meta property="og:title" content="itch Linux Game Runner: Windows itch.io games on Ubuntu, without Steam">
+<meta property="og:description" content="Sign in to itch.io, download the games you own and run the Windows-only ones through Proton. Free and open source.">
+<meta property="og:image" content="https://itch-runner.luongovincenzo.it/img/og-image.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The library view of itch Linux Game Runner">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="itch Linux Game Runner: Windows itch.io games on Ubuntu, without Steam">
+<meta name="twitter:description" content="Sign in to itch.io, download the games you own and run the Windows-only ones through Proton. Free and open source.">
+<meta name="twitter:image" content="https://itch-runner.luongovincenzo.it/img/og-image.jpg">
+<link rel="stylesheet" href="style.css">
+<script type="application/ld+json">
+[
+ {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "itch Linux Game Runner",
+  "url": "https://itch-runner.luongovincenzo.it/",
+  "description": "Free desktop app for Ubuntu that connects to your itch.io library, downloads your games and runs the Windows-only ones through Proton, without Steam.",
+  "applicationCategory": "GameApplication",
+  "operatingSystem": "Ubuntu 24.04 or later (Linux)",
+  "softwareVersion": "0.1.0",
+  "dateModified": "2026-10-16",
+  "isAccessibleForFree": true,
+  "offers": {
+   "@type": "Offer",
+   "price": "0",
+   "priceCurrency": "EUR"
+  },
+  "downloadUrl": "https://github.com/KinG-InFeT/itch-linux-game-runner",
+  "softwareRequirements": "python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1",
+  "screenshot": [
+   "https://itch-runner.luongovincenzo.it/img/library.png",
+   "https://itch-runner.luongovincenzo.it/img/napuland-2026.jpg"
+  ],
+  "image": "https://itch-runner.luongovincenzo.it/img/og-image.jpg",
+  "author": {
+   "@type": "Person",
+   "name": "Vincenzo Luongo",
+   "url": "https://luongovincenzo.it"
+  },
+  "sameAs": [
+   "https://github.com/KinG-InFeT/itch-linux-game-runner"
+  ]
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+   {
+    "@type": "Question",
+    "name": "Do I need Steam installed?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No. The app downloads GE-Proton itself and never talks to Steam."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "An Unreal Engine game warns about known issues with the graphics driver",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Proton reports a dummy driver version and the engine complains. Press OK, or silence it per game by setting r.WarnOfBadDrivers=0 under [SystemSettings] in Saved/Config/Windows/Engine.ini next to the game's Binaries folder."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "A game shows white or black videos, or crashes when a video starts",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "That is the Media Foundation decoder failing. The app applies the libva fix automatically on Ubuntu 24.04; if it still happens, open the Log and look for lines mentioning winedmo."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Does removing a game delete my saves?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No. Removing deletes the game files; the Proton prefix, where saves and settings live, is kept."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "What about 32-bit games and installers?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "32-bit Windows games need the host's 32-bit graphics libraries, because Proton runs outside the runtime container. Uploads that are bare installers are copied as they are: running them installs into the prefix, and the installed executable then has to be chosen by hand."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Does it work on other distributions?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Tested on Ubuntu 24.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu packages and only kicks in when the host's libva is too old."
+    }
+   }
+  ]
+ }
+]
+</script>
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-5020772266602511" crossorigin="anonymous"></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><img src="img/icon.svg" alt="" width="26" height="26">itch <span>Linux</span> Game Runner</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#install">Install</a>
+      <a href="#how">How it works</a>
+      <a href="#signin">Sign in</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/KinG-InFeT/itch-linux-game-runner">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero wrap" style="border-top: 0">
+    <h1>Play your itch.io games on Ubuntu.<br>Windows builds included.</h1>
+    <p class="lead">itch Linux Game Runner is a free, open source desktop app for Linux: it signs in to your itch.io account,
+      downloads the games you own and runs the Windows-only ones through Proton. No Steam, no manual Wine setup.</p>
+    <div class="buttons">
+      <a class="btn primary" href="#install">Install</a>
+      <a class="btn" href="https://github.com/KinG-InFeT/itch-linux-game-runner">View on GitHub</a>
+    </div>
+    <p class="meta">Free and open source · Ubuntu 24.04 or later · Python and GTK 4 · Not affiliated with itch.io</p>
+    <figure class="hero-shot">
+      <img src="img/library.png" alt="The library view of itch Linux Game Runner, listing purchased itch.io games with their platforms and Play buttons" width="960" height="680" fetchpriority="high" decoding="async">
+    </figure>
+  </section>
+
+  <section id="features">
+    <div class="wrap">
+      <h2>What it does</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Your whole library</h3>
+          <p>Sign in with itch.io, an API key or the login of the official itch app. Purchases and the games the itch app
+            already installed show up in one list, with their platforms.</p>
+        </div>
+        <div class="card">
+          <h3>One-click install</h3>
+          <p>Pick a build when a game has several, Linux first when available. Downloads resume if interrupted; zip, tar
+            and 7z archives are unpacked and the right executable is picked automatically.</p>
+        </div>
+        <div class="card">
+          <h3>Proton without Steam</h3>
+          <p>The latest GE-Proton is downloaded on the first launch and started directly, the way Steam would. Every
+            game gets its own prefix, so saves and settings never mix.</p>
+        </div>
+        <div class="card">
+          <h3>Videos that play</h3>
+          <p>Ubuntu 24.04 lacks a library Proton's video decoder needs. The app fetches it once from the Ubuntu archive,
+            so Unreal Engine intros and cutscenes play instead of crashing the game.</p>
+        </div>
+        <div class="card">
+          <h3>Native Linux builds too</h3>
+          <p>Linux builds run directly, from the same list with the same Play button, including the ones installed by
+            the itch app.</p>
+        </div>
+        <div class="card">
+          <h3>Nothing hidden</h3>
+          <p>A live log of the game's output, a button to open the game folder, a picker to change the executable, and
+            removal that keeps the prefix with your saves.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="screenshots">
+    <div class="wrap">
+      <h2>Screenshots</h2>
+      <div class="shots">
+        <figure>
+          <img src="img/login.png" alt="Sign-in page with the Log in with itch.io button and the API key steps" loading="lazy" width="960" height="680">
+          <figcaption>Sign in with itch.io in the browser, or paste an API key following the steps on the page.</figcaption>
+        </figure>
+        <figure>
+          <img src="img/library.png" alt="Library view" loading="lazy" width="960" height="680">
+          <figcaption>The library: Windows-only games are marked as running through Proton.</figcaption>
+        </figure>
+        <figure>
+          <img src="img/napuland-2026.jpg" alt="Napuland 2026 gameplay running through GE-Proton on Ubuntu" loading="lazy" width="1914" height="1057">
+          <figcaption>Napuland 2026, a Windows-only Unreal Engine 5 game, running through GE-Proton on Ubuntu 24.04.</figcaption>
+        </figure>
+        <figure>
+          <img src="img/napuland-2026-intro.jpg" alt="The intro video of Napuland 2026 playing" loading="lazy" width="1920" height="1080">
+          <figcaption>Its intro video, decoded through Media Foundation thanks to the built-in library fix.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="install">
+    <div class="wrap">
+      <h2>Installation</h2>
+      <p>Ubuntu 24.04 or later with a desktop session. Everything the app needs is already part of a standard Ubuntu
+        desktop; the first command only makes sure of it.</p>
+<pre><code>sudo apt install git python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 p7zip-full
+git clone https://github.com/KinG-InFeT/itch-linux-game-runner.git
+cd itch-linux-game-runner
+./itch-runner</code></pre>
+      <p><code>./install.sh</code> adds the app to the application menu. No Python packages are installed: the app
+        runs on the system <code>python3</code> and PyGObject. The first launch of a Windows game downloads GE-Proton
+        (about 560 MB, checksum verified).</p>
+      <p>To update, run <code>git pull</code> in the project folder.</p>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li><strong>Sign in.</strong> The token is stored in <code>~/.config/itch-linux-game-runner/config.json</code>,
+          readable by your user only.</li>
+        <li><strong>Library.</strong> Purchases come from the itch.io API; the games installed by the itch app are read
+          from its database, read-only.</li>
+        <li><strong>Install.</strong> The archive is downloaded with resume support and unpacked into
+          <code>~/.local/share/itch-linux-game-runner/games/</code>. The best executable is chosen (shallowest, named
+          like the game, never an installer or crash handler) and can be changed later.</li>
+        <li><strong>Play.</strong> Linux builds run natively. Windows builds run with GE-Proton in a prefix of their
+          own under <code>~/.local/share/itch-linux-game-runner/prefixes/</code>.</li>
+      </ol>
+      <details>
+        <summary>Why Proton runs directly instead of through the Steam Linux Runtime</summary>
+        <p>Steam runs Proton inside a container that needs unprivileged user namespaces. On Ubuntu 24.04 and later,
+          AppArmor denies them to anything that is not Steam itself, so wrappers such as umu-launcher fail with
+          <code>bwrap: setting up uid map: Permission denied</code>. The app therefore starts Proton the way Steam
+          would (<code>proton waitforexitandrun</code>), with the same environment variables, but on the host and
+          without root.</p>
+      </details>
+      <details>
+        <summary>The video decoder fix</summary>
+        <p>Running on the host, Proton uses the host's libraries. GE-Proton's bundled FFmpeg needs libva 2.21 or later,
+          while Ubuntu 24.04 ships 2.20: Media Foundation video decoding fails, and Unreal Engine games that play
+          videos crash on the first one. The app downloads libva 2.22 from the Ubuntu archive once, keeps it in its
+          own folder and exposes it to Proton only.</p>
+      </details>
+      <details>
+        <summary>Where the data lives</summary>
+        <pre><code>~/.config/itch-linux-game-runner/config.json      token and preferences
+~/.local/share/itch-linux-game-runner/games/      installed games
+~/.local/share/itch-linux-game-runner/prefixes/   one Proton prefix per game
+~/.local/share/itch-linux-game-runner/proton/     GE-Proton builds
+~/.local/share/itch-linux-game-runner/logs/       output of each game</code></pre>
+      </details>
+    </div>
+  </section>
+
+  <section id="signin">
+    <div class="wrap">
+      <h2>Signing in</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Log in with itch.io</h3>
+          <p>OAuth 2.0 in the browser: approve the access and the app receives the token, nothing to copy. The token
+            covers your profile, your purchases and downloads, and never expires.</p>
+        </div>
+        <div class="card">
+          <h3>API key</h3>
+          <p>The page opens itch.io → Settings → API keys for you: generate a key, paste it, press Connect.</p>
+        </div>
+        <div class="card">
+          <h3>Import from the itch app</h3>
+          <p>If the official itch app is installed and logged in on the same computer, its login is reused in one
+            click.</p>
+        </div>
+      </div>
+      <p class="note" style="margin-top: 1.2rem">The browser login works out of the box through the project's own
+        itch.io OAuth application (a public client using PKCE, no secret involved). Forks can register their own at
+        itch.io → Settings → OAuth applications with the redirect URI <code>http://127.0.0.1:34567/callback</code>
+        and set its Client ID in Preferences → Account.</p>
+    </div>
+  </section>
+
+  <section id="faq">
+    <div class="wrap">
+      <h2>FAQ</h2>
+      <details>
+        <summary>Do I need Steam installed?</summary>
+        <p>No. The app downloads GE-Proton itself and never talks to Steam.</p>
+      </details>
+      <details>
+        <summary>An Unreal Engine game warns about "Known issues with graphics driver"</summary>
+        <p>Proton reports a dummy driver version and the engine complains. Press OK, or silence it per game with a
+          <code>Saved/Config/Windows/Engine.ini</code> next to the game's <code>Binaries</code> folder:</p>
+        <pre><code>[SystemSettings]
+r.WarnOfBadDrivers=0</code></pre>
+      </details>
+      <details>
+        <summary>A game shows white or black videos, or crashes when a video starts</summary>
+        <p>That is the Media Foundation decoder failing. The app applies the libva fix automatically on Ubuntu 24.04;
+          if it still happens, open the Log and look for lines mentioning <code>winedmo</code>.</p>
+      </details>
+      <details>
+        <summary>Does removing a game delete my saves?</summary>
+        <p>No. Removing deletes the game files; the Proton prefix, where saves and settings live, is kept.</p>
+      </details>
+      <details>
+        <summary>What about 32-bit games and installers?</summary>
+        <p>32-bit Windows games need the host's 32-bit graphics libraries, because Proton runs outside the runtime
+          container. Uploads that are bare installers (<code>Setup.exe</code>) are copied as they are: running them
+          installs into the prefix, and the installed executable then has to be chosen by hand.</p>
+      </details>
+      <details>
+        <summary>Other distributions?</summary>
+        <p>Tested on Ubuntu 24.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu
+          packages and only kicks in when the host's libva is too old.</p>
+      </details>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    Made by Vincenzo Luongo · <a href="https://github.com/KinG-InFeT/itch-linux-game-runner">Source code on GitHub</a>
+    · itch.io is a trademark of its owner; this project is independent and not affiliated with it.
+  </div>
+</footer>
+
+</body>
+</html>
