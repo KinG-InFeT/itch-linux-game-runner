@@ -136,10 +136,6 @@ user only):
   au.UseCachedDeviceInfoCache=0
   ```
 
-## Website
-
-`site/` holds the public page served at <https://itch-runner.luongovincenzo.it>.
-
 ## Limitations
 
 - Uploads that are bare installers (`Setup.exe`) are copied as they are and running them installs into the
