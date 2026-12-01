@@ -4,8 +4,8 @@
 
 Website: <https://itch-runner.luongovincenzo.it>
 
-A small GTK 4 desktop app for Ubuntu 24.04 and later that connects to your itch.io account, downloads the
-games you own and runs the **Windows-only** ones through Proton. Steam is not required: the app downloads
+A small GTK 4 desktop app for Ubuntu 24.04 and later (tested on 24.04 and 26.04) that connects to your itch.io
+account, downloads the games you own and runs the **Windows-only** ones through Proton. Steam is not required: the app downloads
 GE-Proton itself and starts it directly, the way Steam would, with one Wine prefix per game.
 
 Linux builds are run natively, and the games already installed by the official itch app are listed and
@@ -28,14 +28,23 @@ Its intro video, decoded through Media Foundation once the libva fix described b
 
 ## Requirements
 
-Ubuntu 24.04+ with a desktop session. Everything else is already part of a standard Ubuntu desktop:
+Ubuntu 24.04+ with a desktop session, Wayland or X11 (on 26.04 GNOME runs on Wayland only). Everything else is
+already part of a standard Ubuntu desktop:
 
 ```sh
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 p7zip-full
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 7zip
 ```
 
-`p7zip-full` is optional (only for `.7z`/`.rar` uploads). No Python packages are installed: the app uses the
-system `python3` and PyGObject.
+`7zip` is optional (only for `.7z` uploads); `.rar` uploads also need `7zip-rar` from multiverse. No Python
+packages are installed: the app uses the system `python3` and PyGObject.
+
+32-bit Windows games need the host's 32-bit graphics libraries (Proton runs outside the runtime container).
+With the Mesa drivers (Intel, AMD):
+
+```sh
+sudo dpkg --add-architecture i386 && sudo apt update
+sudo apt install libvulkan1:i386 mesa-vulkan-drivers:i386 libgl1-mesa-dri:i386
+```
 
 ## Run
 
@@ -43,6 +52,10 @@ system `python3` and PyGObject.
 ./itch-runner          # start the app
 ./install.sh           # optional: add it to the application menu, with its icon
 ```
+
+The menu entry is named after the application ID (`io.github.itch_linux_game_runner.desktop`): GNOME on Wayland
+uses it to give the running window its icon and to keep it on the dash. Running `./install.sh` again replaces the
+entry written by older versions.
 
 ## Signing in
 
@@ -70,19 +83,28 @@ user only):
   builds are proposed first), downloads the archive with resume support and unpacks it into
   `~/.local/share/itch-linux-game-runner/games/<game>/`. The best executable is picked automatically
   (shallowest, named like the game, never an installer or crash handler) and can be changed from the row menu.
+- **Saves of Unreal Engine games.** Development builds keep their settings and saves in `Saved/` folders next
+  to the game, not in the prefix. When a game is reinstalled, updated or removed, the app moves them to
+  `~/.local/share/itch-linux-game-runner/saved/<game id>/` and puts them back after the next install, into the
+  project folder of the same name even when the new version's top folder is named differently. They replace the
+  files of the same name the new version ships (some archives include the developer's own settings and saves).
 - **Launch.** Linux builds run natively. Windows builds run with Proton:
   - the latest **GE-Proton** is downloaded from GitHub on the first launch (about 560 MB, SHA-512 verified)
     into `~/.local/share/itch-linux-game-runner/proton/`;
   - each game gets its own prefix in `~/.local/share/itch-linux-game-runner/prefixes/<game id>/`, which is
-    kept when the game is removed (saves and settings live there);
+    kept when the game is removed (most games keep their saves and settings there);
   - Proton is started directly on the host (`proton waitforexitandrun`), not inside the Steam Linux Runtime
     container: on Ubuntu 24.04+ AppArmor denies the unprivileged user namespaces the container needs to
     anything that is not Steam itself, so umu-launcher and similar wrappers fail with
     `bwrap: setting up uid map: Permission denied`.
   - Running on the host means Proton uses the host's libraries. GE-Proton's bundled FFmpeg (the Media
-    Foundation video decoder) needs libva 2.21+, while Ubuntu 24.04 ships 2.20: the app downloads libva 2.22
-    from the Ubuntu archive once, into `tools/lib`, and exposes it through `LD_LIBRARY_PATH`. Without it,
+    Foundation video decoder) needs libva 2.21+, while Ubuntu 24.04 ships 2.20: there the app downloads libva
+    2.22 from the Ubuntu archive once, into `tools/lib`, and exposes it through `LD_LIBRARY_PATH`. Without it,
     Unreal Engine games that play videos through Media Foundation (ElectraPlayer) crash on the first video.
+    Ubuntu 26.04 ships libva 2.23, so nothing is downloaded there.
+- **Wayland.** The app is a native Wayland client. Games run through XWayland, with Proton's default X11 driver.
+  Web pages and game folders are opened through GTK, which hands the browser or the file manager an activation
+  token, so on Wayland they come to the front instead of opening behind the app.
 - **Log.** The output of the running game is shown in the app (Log button) and written to
   `~/.local/share/itch-linux-game-runner/logs/<game id>.log`.
 
@@ -104,6 +126,16 @@ user only):
   r.WarnOfBadDrivers=0
   ```
 
+- Development builds of Unreal Engine 5.0 can hit, now and then, an audio assertion a few seconds after start,
+  `Assertion failed: !Cache.Contains(NewDeviceEntry->DeviceId)` (`WindowsMMDeviceInfoCache.cpp`): an audio device
+  is reported as added while the engine already knows it. The game keeps going for a minute, then closes with
+  exit code 3. Turn that device cache off in the same `Engine.ini`:
+
+  ```ini
+  [ConsoleVariables]
+  au.UseCachedDeviceInfoCache=0
+  ```
+
 ## Website
 
 `site/` holds the public page served at <https://itch-runner.luongovincenzo.it>.
@@ -113,5 +145,5 @@ user only):
 - Uploads that are bare installers (`Setup.exe`) are copied as they are and running them installs into the
   prefix; the installed executable then has to be chosen by hand.
 - HTML and macOS builds are not supported.
-- 32-bit Windows games need the host's 32-bit graphics libraries (Proton runs outside the runtime container).
+- 32-bit Windows games need the host's 32-bit graphics libraries (see Requirements).
 - One installation at a time.

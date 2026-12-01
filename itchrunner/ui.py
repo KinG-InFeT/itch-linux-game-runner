@@ -22,7 +22,7 @@ ICON_DIR = Path(__file__).resolve().parent.parent / "data" / "icons"
 COVER_DIR = config.DATA_DIR / "covers"
 PLATFORM_LABELS = {"windows": "Windows", "linux": "Linux", "osx": "macOS"}
 PLATFORM_ORDER = {"linux": 0, "windows": 1, "osx": 2}
-COMPAT_OPTIONS = ("umu", "wine")
+COMPAT_OPTIONS = ("proton", "wine")
 API_KEYS_URL = "https://itch.io/user/settings/api-keys"
 OAUTH_APPS_URL = "https://itch.io/user/settings/oauth-apps"
 WEBSITE_URL = "https://itch-runner.luongovincenzo.it"
@@ -192,7 +192,8 @@ class MainWindow(Adw.ApplicationWindow):
                                  else "Browser login needs an itch.io OAuth client ID: set it in Preferences → Account.")
 
     def open_url(self, url: str):
-        Gio.AppInfo.launch_default_for_uri(url, None)
+        # The GTK launchers hand an activation token to the opened app, so on Wayland it comes to the front.
+        Gtk.UriLauncher(uri=url).launch(self, None, None)
 
     def on_oauth_login(self, _button):
         client_id = self.cfg.get("oauth_client_id", "").strip()
@@ -501,7 +502,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.set_status(self._count_text())
 
     def on_open_folder(self, row: GameRow):
-        subprocess.Popen(["xdg-open", row.installed["path"]])
+        Gtk.FileLauncher(file=Gio.File.new_for_path(row.installed["path"])).launch(self, None, None)
 
     def on_change_exe(self, row: GameRow):
         entry = row.installed
@@ -530,7 +531,8 @@ class MainWindow(Adw.ApplicationWindow):
 
     def on_remove(self, row: GameRow):
         dialog = Adw.AlertDialog(heading=f"Remove {row.game['title']}?",
-                                 body="The game files are deleted. The Proton prefix, with its saves and settings, is kept.")
+                                 body="The game files are deleted. Saves and settings are kept (the Proton prefix and the "
+                                      "Unreal Engine “Saved” folders) and come back when the game is installed again.")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("remove", "Remove")
         dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)

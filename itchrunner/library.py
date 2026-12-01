@@ -16,6 +16,8 @@ from .config import DATA_DIR
 
 LIBRARY_FILE = DATA_DIR / "library.json"
 DOWNLOAD_DIR = DATA_DIR / "downloads"
+# Unreal Engine "Saved" folders of removed or updating games, by game id (see keep_saved).
+SAVED_DIR = DATA_DIR / "saved"
 MAX_DEPTH = 5
 MAX_CANDIDATES = 20
 SKIP_DIRS = {".itch", "__MACOSX"}
@@ -69,6 +71,48 @@ def _normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+def _dirs_named(root: Path, name: str) -> list[Path]:
+    """Folders called name under root, not nested in one another, shallowest first."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):
+        depth = len(Path(dirpath).relative_to(root).parts)
+        if name in dirnames:
+            found.append(Path(dirpath) / name)
+        dirnames[:] = [d for d in dirnames if d != name and d not in SKIP_DIRS and depth < MAX_DEPTH]
+    return sorted(found, key=lambda path: len(path.parts))
+
+
+def keep_saved(game_dir: Path, game_id) -> None:
+    """Move the Unreal Engine "Saved" folders out of a game folder that is about to be deleted.
+
+    Development builds keep their settings and saves there, next to the game. Folders kept earlier, by a removal
+    or an interrupted update, are the user's and win over whatever the game folder holds now.
+    """
+    stash = SAVED_DIR / str(game_id)
+    if stash.exists() or not game_dir.is_dir():
+        return
+    for saved in _dirs_named(game_dir, "Saved"):
+        dest = stash / saved.relative_to(game_dir)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(saved, dest)
+
+
+def restore_saved(game_dir: Path, game_id) -> None:
+    """Put the kept "Saved" folders back, over the ones the new version may ship.
+
+    Each goes into the folder of the same name (the Unreal project), wherever the new version has it, since the
+    top folder often carries the version number; without one it goes back where it was.
+    """
+    stash = SAVED_DIR / str(game_id)
+    if not stash.is_dir():
+        return
+    for saved in _dirs_named(stash, "Saved"):
+        project = next(iter(_dirs_named(game_dir, saved.parent.name)), None)
+        dest = project / "Saved" if project else game_dir / saved.relative_to(stash)
+        shutil.copytree(saved, dest, dirs_exist_ok=True)
+    shutil.rmtree(stash)
+
+
 def _folder_name(game: dict) -> str:
     slug = urllib.parse.urlparse(game.get("url") or "").path.strip("/").split("/")[-1]
     return slug or _normalize(game["title"]) or str(game["id"])
@@ -120,10 +164,12 @@ class Library:
             api.download(url, archive, lambda done, total: progress("download", done, total), cancel)
         target = Path(install_dir).expanduser() / _folder_name(game)
         if target.exists():
+            keep_saved(target, game["id"])
             shutil.rmtree(target)
         target.mkdir(parents=True)
         progress("extract", 0, 0)
         extract(archive, target, lambda done, total: progress("extract", done, total))
+        restore_saved(target, game["id"])
         archive.unlink()
         candidates = relative_candidates(target, platform, game["title"])
         entry = {
@@ -142,6 +188,7 @@ class Library:
     def remove(self, game_id: int) -> None:
         entry = self.games.pop(str(game_id), None)
         if entry:
+            keep_saved(Path(entry["path"]), game_id)
             shutil.rmtree(entry["path"], ignore_errors=True)
             self.save()
 

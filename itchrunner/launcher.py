@@ -33,7 +33,8 @@ HOST_LIB_DIR = TOOLS_DIR / "lib"
 STEAM_STUB = DATA_DIR / "steam"
 GE_PROTON_LATEST = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest"
 # GE-Proton's bundled FFmpeg needs libva 2.21+ (vaMapBuffer2) for its video decoder; Ubuntu 24.04 ships 2.20,
-# so the packages of Ubuntu 24.10 are used instead. Without them every Media Foundation video fails to decode.
+# so the packages of Ubuntu 25.04 are used instead (26.04 ships 2.23 and needs none). Without them every Media
+# Foundation video fails to decode.
 LIBVA_PACKAGES = ("libva2", "libva-drm2")
 LIBVA_DEB_URL = "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/{name}_2.22.0-3ubuntu2_amd64.deb"
 

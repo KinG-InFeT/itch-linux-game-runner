@@ -16,12 +16,11 @@ DEFAULTS = {
     # The project's own itch.io OAuth application (a public client, PKCE flow); override it with your own if you fork.
     "oauth_client_id": "5937caaa5a9e994edd61ca4eead91d2c",
     "install_dir": str(DATA_DIR / "games"),
-    # "" = UMU-Proton (managed by umu-launcher), "GE-Proton" = latest GE-Proton, or the path of a Proton build.
+    # "" = the newest GE-Proton downloaded by the app (the latest release is downloaded when there is none),
+    # or the path of a Proton build.
     "proton": "",
-    # Steam Linux Runtime container: "auto" (off when the kernel blocks unprivileged user namespaces), "on" or "off".
-    "runtime": "auto",
-    # "umu" = Proton through umu-launcher, "wine" = the wine installed on the system.
-    "compat": "umu",
+    # "proton" = Proton started directly, without Steam; "wine" = the wine installed on the system.
+    "compat": "proton",
 }
 
 
@@ -32,7 +31,8 @@ def load() -> dict:
     except (OSError, ValueError):
         saved = {}
     # An empty value means "use the default", so clearing a field in the preferences restores it.
-    cfg.update({key: value for key, value in saved.items() if value != ""})
+    # Keys of older versions are dropped, so the next save removes them from the file.
+    cfg.update({key: value for key, value in saved.items() if key in DEFAULTS and value != ""})
     return cfg
 
 

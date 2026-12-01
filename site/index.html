@@ -38,8 +38,8 @@
   "description": "Free desktop app for Ubuntu that connects to your itch.io library, downloads your games and runs the Windows-only ones through Proton, without Steam.",
   "applicationCategory": "GameApplication",
   "operatingSystem": "Ubuntu 24.04 or later (Linux)",
-  "softwareVersion": "0.1.0",
-  "dateModified": "2026-10-16",
+  "softwareVersion": "0.1.1",
+  "dateModified": "2026-12-01",
   "isAccessibleForFree": true,
   "offers": {
    "@type": "Offer",
@@ -95,7 +95,7 @@
     "name": "Does removing a game delete my saves?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "No. Removing deletes the game files; the Proton prefix, where saves and settings live, is kept."
+     "text": "No. Removing deletes the game files; the Proton prefix, where most games keep saves and settings, is kept, and the Saved folders that Unreal Engine development builds keep next to the game are set aside and come back when the game is installed again. Updates keep them too."
     }
    },
    {
@@ -111,7 +111,7 @@
     "name": "Does it work on other distributions?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "Tested on Ubuntu 24.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu packages and only kicks in when the host's libva is too old."
+     "text": "Tested on Ubuntu 24.04 and 26.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu packages and only kicks in when the host's libva is too old."
     }
    }
   ]
@@ -219,7 +219,7 @@
       <h2>Installation</h2>
       <p>Ubuntu 24.04 or later with a desktop session. Everything the app needs is already part of a standard Ubuntu
         desktop; the first command only makes sure of it.</p>
-<pre><code>sudo apt install git python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 p7zip-full
+<pre><code>sudo apt install git python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 7zip
 git clone https://github.com/KinG-InFeT/itch-linux-game-runner.git
 cd itch-linux-game-runner
 ./itch-runner</code></pre>
@@ -264,6 +264,7 @@ cd itch-linux-game-runner
         <pre><code>~/.config/itch-linux-game-runner/config.json      token and preferences
 ~/.local/share/itch-linux-game-runner/games/      installed games
 ~/.local/share/itch-linux-game-runner/prefixes/   one Proton prefix per game
+~/.local/share/itch-linux-game-runner/saved/      Unreal Engine saves set aside during updates
 ~/.local/share/itch-linux-game-runner/proton/     GE-Proton builds
 ~/.local/share/itch-linux-game-runner/logs/       output of each game</code></pre>
       </details>
@@ -317,7 +318,9 @@ r.WarnOfBadDrivers=0</code></pre>
       </details>
       <details>
         <summary>Does removing a game delete my saves?</summary>
-        <p>No. Removing deletes the game files; the Proton prefix, where saves and settings live, is kept.</p>
+        <p>No. Removing deletes the game files; the Proton prefix, where most games keep saves and settings, is kept,
+          and the <code>Saved</code> folders that Unreal Engine development builds keep next to the game are set aside
+          and come back when the game is installed again. Updates keep them too.</p>
       </details>
       <details>
         <summary>What about 32-bit games and installers?</summary>
@@ -327,7 +330,7 @@ r.WarnOfBadDrivers=0</code></pre>
       </details>
       <details>
         <summary>Other distributions?</summary>
-        <p>Tested on Ubuntu 24.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu
+        <p>Tested on Ubuntu 24.04 and 26.04. Any distribution with GTK 4 and libadwaita can run the app; the libva fix uses Ubuntu
           packages and only kicks in when the host's libva is too old.</p>
       </details>
     </div>
