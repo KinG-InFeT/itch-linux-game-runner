@@ -1,7 +1,9 @@
 """Minimal client for the itch.io API (https://api.itch.io), authenticated with a personal API key."""
 
+import http.client
 import json
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,6 +16,8 @@ API_URL = "https://api.itch.io"
 USER_AGENT = f"{APP_NAME}/{__version__}"
 CHUNK_SIZE = 1 << 20
 TIMEOUT = 60
+# A download whose connection drops is resumed where it stopped; attempts in all, a few seconds apart.
+DOWNLOAD_ATTEMPTS = 5
 PLATFORM_TRAITS = {"p_windows": "windows", "p_linux": "linux", "p_osx": "osx"}
 
 
@@ -63,15 +67,25 @@ class ItchClient:
     def profile(self) -> dict:
         return self._json("/profile")["user"]
 
+    def _all_pages(self, path: str, field: str) -> list[dict]:
+        """Every item of a paged list, read page by page until an empty one."""
+        items, page = [], 1
+        while batch := self._json(path, {"page": page}).get(field, []):
+            items.extend(batch)
+            page += 1
+        return items
+
     def owned_keys(self) -> list[dict]:
         """Every download key the user owns, with the game embedded."""
-        keys, page = [], 1
-        while True:
-            batch = self._json("/profile/owned-keys", {"page": page}).get("owned_keys", [])
-            if not batch:
-                return keys
-            keys.extend(batch)
-            page += 1
+        return self._all_pages("/profile/owned-keys", "owned_keys")
+
+    def collections(self) -> list[dict]:
+        """The user's collections, such as the wishlist."""
+        return self._json("/profile/collections").get("collections", [])
+
+    def collection_games(self, collection_id: int) -> list[dict]:
+        """Games of a collection, in the collection's order."""
+        return [item["game"] for item in self._all_pages(f"/collections/{collection_id}/collection-games", "collection_games")]
 
     def uploads(self, game_id: int, download_key_id: int | None = None) -> list[dict]:
         params = {"download_key_id": download_key_id} if download_key_id else None
@@ -100,11 +114,27 @@ def _error_message(exc: urllib.error.HTTPError) -> str:
     return "; ".join(errors) if errors else f"HTTP {exc.code}"
 
 
+class _Interrupted(Exception):
+    """The connection dropped before the end of a download, which can resume where it stopped."""
+
+
 def download(url: str, dest: Path, progress=None, cancel: threading.Event | None = None) -> None:
     """Download url to dest in 1 MiB chunks, resuming a previous partial download when the server allows it.
 
+    A connection that drops is resumed where it stopped, up to DOWNLOAD_ATTEMPTS times in all.
     progress(done_bytes, total_bytes) is called after every chunk; total_bytes is 0 when unknown.
     """
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            _download(url, dest, progress, cancel)
+            return
+        except _Interrupted as exc:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise ItchError(f"download failed after {attempt} attempts: {exc}") from exc
+            time.sleep(attempt)
+
+
+def _download(url: str, dest: Path, progress, cancel: threading.Event | None) -> None:
     part = dest.with_name(dest.name + ".part")
     dest.parent.mkdir(parents=True, exist_ok=True)
     done = part.stat().st_size if part.exists() else 0
@@ -129,9 +159,11 @@ def download(url: str, dest: Path, progress=None, cancel: threading.Event | None
             # The partial file already holds the whole content.
             part.replace(dest)
             return
+        if exc.code >= 500:
+            raise _Interrupted(f"HTTP {exc.code}") from exc
         raise ItchError(f"download failed: HTTP {exc.code}") from exc
-    except (urllib.error.URLError, OSError) as exc:
-        raise ItchError(f"download failed: {exc}") from exc
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        raise _Interrupted(str(exc)) from exc
     if total and done != total:
-        raise ItchError(f"download incomplete: {done} of {total} bytes")
+        raise _Interrupted(f"the connection closed at {done} of {total} bytes")
     part.replace(dest)

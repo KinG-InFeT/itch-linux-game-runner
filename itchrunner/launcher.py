@@ -12,11 +12,13 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
 import tempfile
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -37,6 +39,14 @@ GE_PROTON_LATEST = "https://api.github.com/repos/GloriousEggroll/proton-ge-custo
 # Foundation video fails to decode.
 LIBVA_PACKAGES = ("libva2", "libva-drm2")
 LIBVA_DEB_URL = "http://archive.ubuntu.com/ubuntu/pool/main/libv/libva/{name}_2.22.0-3ubuntu2_amd64.deb"
+# Seconds a stopped game gets to close before it is killed.
+STOP_GRACE = 5
+# glibc has to match the system's dynamic loader. Some Linux builds bundle the one of the machine they were built on:
+# older than the system libraries it gets mixed with, it stops the game from starting. The system's is backward
+# compatible, so these copies are set aside (renamed to *.bundled) before a Linux game starts.
+GLIBC_LIBS = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libresolv.so.2", "libutil.so.1",
+              "libmvec.so.1"}
+GLIBC_SEARCH_DEPTH = 3
 
 
 def installed_protons() -> list[Path]:
@@ -147,15 +157,39 @@ def command(exe: Path, platform: str, game_id: int, cfg: dict, progress=None) ->
     return [sys.executable, str(proton / "proton"), "waitforexitandrun", str(exe)], env
 
 
+def set_aside_bundled_glibc(root: Path) -> list[Path]:
+    """Rename the glibc libraries a Linux build bundles (see GLIBC_LIBS); returns them.
+
+    A folder that also bundles the dynamic loader holds a complete runtime the game starts through, and is left alone.
+    """
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        if len(Path(dirpath).relative_to(root).parts) >= GLIBC_SEARCH_DEPTH:
+            dirnames.clear()
+        bundled = GLIBC_LIBS.intersection(filenames)
+        if bundled and not any(name.startswith("ld-linux") for name in filenames):
+            for name in sorted(bundled):
+                path = Path(dirpath) / name
+                path.rename(path.with_name(name + ".bundled"))
+                found.append(path)
+    return found
+
+
 def launch(exe: Path, platform: str, game_id: int, cfg: dict, on_line, on_exit, progress=None) -> subprocess.Popen:
     """Start the game; its output goes to on_line(str) and to logs/<game_id>.log, on_exit(code) runs when it ends."""
     cmd, env = command(exe, platform, game_id, cfg, progress)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    if platform != "windows":
+        for path in set_aside_bundled_glibc(exe.parent):
+            on_line(f"Using the system's {path.name} instead of the copy bundled with the game ({path}.bundled)")
     on_line("$ " + " ".join(cmd))
-    process = subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    # A session of its own, so that stop() reaches every process the game starts.
+    process = subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               errors="replace", start_new_session=True)
 
     def pump():
-        with open(LOG_DIR / f"{game_id}.log", "w") as log_file:
+        # Line buffered: the log can be read while the game runs, or after it hangs.
+        with open(LOG_DIR / f"{game_id}.log", "w", buffering=1) as log_file:
             for line in process.stdout:
                 log_file.write(line)
                 on_line(line.rstrip("\n"))
@@ -163,3 +197,34 @@ def launch(exe: Path, platform: str, game_id: int, cfg: dict, on_line, on_exit, 
 
     threading.Thread(target=pump, daemon=True).start()
     return process
+
+
+def stop(process: subprocess.Popen, game_id: int) -> None:
+    """Force a running game to close, even when it hangs: every process of its Wine prefix, then its process group.
+
+    Blocks for up to STOP_GRACE seconds; the game's on_exit callback reports the end as usual.
+    """
+    args = process.args
+    if args[0] == "wine":
+        wineserver = "wineserver"
+    elif len(args) > 1 and Path(args[1]).name == "proton":
+        wineserver = str(Path(args[1]).parent / "files" / "bin" / "wineserver")
+    else:
+        wineserver = None  # a Linux build
+    if wineserver:
+        # Each game has a prefix of its own, so this ends that game only.
+        env = dict(os.environ, WINEPREFIX=str(PREFIX_DIR / str(game_id) / "pfx"))
+        try:
+            subprocess.run([wineserver, "-k"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=STOP_GRACE)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    # The group outlives the first process when a launcher script has started the game: wait for all of it.
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + STOP_GRACE
+        try:
+            os.killpg(process.pid, sig)
+            while time.monotonic() < deadline:
+                time.sleep(0.2)
+                os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return

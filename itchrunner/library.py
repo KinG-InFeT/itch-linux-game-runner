@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import urllib.parse
@@ -67,6 +68,18 @@ def _is_candidate(path: Path, platform: str) -> bool:
     return head == b"\x7fELF" or head[:2] == b"#!"
 
 
+def resolve_platform(root: Path, declared: list[str]) -> str:
+    """Platform to run an unpacked build as: the first declared one it holds executables for, else what its files say.
+
+    Some developers declare no platform, or one too many (a Windows-only build also marked as Linux). Judged by its
+    files, a build is Linux when it holds a Linux executable, Windows otherwise.
+    """
+    for platform in declared:
+        if find_executables(root, platform):
+            return platform
+    return "linux" if find_executables(root, "linux") else "windows"
+
+
 def _normalize(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
@@ -124,7 +137,7 @@ def extract(archive: Path, target: Path, progress=None) -> None:
         with zipfile.ZipFile(archive) as zipped:
             members = zipped.infolist()
             for index, member in enumerate(members, 1):
-                zipped.extract(member, target)
+                _extract_zip_member(zipped, member, target)
                 if progress and (index % 50 == 0 or index == len(members)):
                     progress(index, len(members))
     elif tarfile.is_tarfile(archive):
@@ -134,6 +147,26 @@ def extract(archive: Path, target: Path, progress=None) -> None:
         shutil.copy2(archive, target / archive.name)
     else:
         subprocess.run(["7z", "x", "-y", f"-o{target}", str(archive)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+
+
+def _extract_zip_member(zipped: zipfile.ZipFile, member: zipfile.ZipInfo, target: Path) -> None:
+    """Unpack one zip entry, keeping what zipfile drops: the executable bits and the symbolic links of Linux builds.
+
+    A link is made only when it stays inside target; any other is unpacked as zipfile does, a small text file.
+    """
+    mode = member.external_attr >> 16
+    if stat.S_ISLNK(mode):
+        link = target / member.filename
+        link_target = os.fsdecode(zipped.read(member))
+        root = target.resolve()
+        if link.parent.resolve().is_relative_to(root) and (link.parent / link_target).resolve().is_relative_to(root):
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            link.symlink_to(link_target)
+            return
+    path = Path(zipped.extract(member, target))
+    if stat.S_ISREG(mode) and mode & 0o111:
+        path.chmod(path.stat().st_mode | (mode & 0o111))
 
 
 class Library:
@@ -157,8 +190,7 @@ class Library:
 
         progress(stage, done, total) is called while downloading (bytes) and unpacking (files).
         """
-        platform = next((p for p in PLATFORM_PREFERENCE if p in api.platforms(upload)), "windows")
-        archive = DOWNLOAD_DIR / f"{upload['id']}-{Path(upload['filename']).name}"
+        archive =DOWNLOAD_DIR / f"{upload['id']}-{Path(upload['filename']).name}"
         if not archive.exists():
             url = client.download_url(upload["id"], download_key_id)
             api.download(url, archive, lambda done, total: progress("download", done, total), cancel)
@@ -171,11 +203,13 @@ class Library:
         extract(archive, target, lambda done, total: progress("extract", done, total))
         restore_saved(target, game["id"])
         archive.unlink()
+        platform = resolve_platform(target, [p for p in PLATFORM_PREFERENCE if p in api.platforms(upload)])
         candidates = relative_candidates(target, platform, game["title"])
         entry = {
             "game": {key: game.get(key) for key in ("id", "title", "url", "cover_url", "traits")},
             "upload_id": upload["id"],
             "build_id": upload.get("build_id"),
+            "md5_hash": upload.get("md5_hash"),
             "platform": platform,
             "path": str(target),
             "exe": candidates[0] if candidates else "",
@@ -184,6 +218,54 @@ class Library:
         self.games[str(game["id"])] = entry
         self.save()
         return entry
+
+    def repair(self) -> list[str]:
+        """Look again for the executable of games installed without one, judging the platform by their files.
+
+        Earlier versions trusted the declared platform, so a Windows build also marked as Linux got none. Returns the
+        titles of the games repaired.
+        """
+        repaired = []
+        for entry in self.games.values():
+            root = Path(entry["path"])
+            if entry.get("exe") or not root.is_dir():
+                continue
+            platform = resolve_platform(root, [])
+            candidates = relative_candidates(root, platform, entry["game"]["title"])
+            if candidates:
+                entry.update(platform=platform, exe=candidates[0], candidates=candidates)
+                repaired.append(entry["game"]["title"])
+        if repaired:
+            self.save()
+        return repaired
+
+    def outdated(self, uploads_by_game: dict[str, list[dict]]) -> list[str]:
+        """Ids of the installed games whose files changed on itch.io, given the uploads each one offers now.
+
+        A file pushed with butler changes build at every push; any other changes checksum. An installed upload that is
+        gone, replaced by others, counts as a change too. Games installed by versions that kept no checksum take the
+        current one as theirs.
+        """
+        outdated, adopted = [], False
+        for game_id, uploads in uploads_by_game.items():
+            entry = self.games.get(game_id)
+            if entry is None:
+                continue
+            upload = next((u for u in uploads if u["id"] == entry["upload_id"]), None)
+            if upload is None:
+                changed = bool(uploads)
+            elif upload.get("build_id"):
+                changed = upload["build_id"] != entry.get("build_id")
+            else:
+                if "md5_hash" not in entry:
+                    entry["md5_hash"] = upload.get("md5_hash")
+                    adopted = True
+                changed = upload.get("md5_hash") != entry["md5_hash"]
+            if changed:
+                outdated.append(game_id)
+        if adopted:
+            self.save()
+        return outdated
 
     def remove(self, game_id: int) -> None:
         entry = self.games.pop(str(game_id), None)

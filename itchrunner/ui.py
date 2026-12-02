@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gi
@@ -20,6 +21,8 @@ APP_TITLE = "itch Linux Game Runner"
 # Icons shipped with the checkout, so the app icon shows without installing anything.
 ICON_DIR = Path(__file__).resolve().parent.parent / "data" / "icons"
 COVER_DIR = config.DATA_DIR / "covers"
+# Covers downloaded, and games checked for updates, at once.
+WORKERS = 4
 PLATFORM_LABELS = {"windows": "Windows", "linux": "Linux", "osx": "macOS"}
 PLATFORM_ORDER = {"linux": 0, "windows": 1, "osx": 2}
 COMPAT_OPTIONS = ("proton", "wine")
@@ -39,6 +42,13 @@ def on_main_thread(function):
     return wrapper
 
 
+def spinner(size: int, **props) -> Gtk.Widget:
+    """A loading indicator: libadwaita's (1.6+, Ubuntu 26.04) or GTK's (Ubuntu 24.04 ships libadwaita 1.5)."""
+    if hasattr(Adw, "Spinner"):
+        return Adw.Spinner(width_request=size, height_request=size, **props)
+    return Gtk.Spinner(spinning=True, width_request=size, height_request=size, **props)
+
+
 def human_size(size: float) -> str:
     units = ("B", "KiB", "MiB", "GiB", "TiB")
     index = 0
@@ -49,22 +59,38 @@ def human_size(size: float) -> str:
 
 
 class GameRow(Adw.ActionRow):
-    """One game of the library: cover, title, platforms and the actions available for it."""
+    """One game of the library or of a collection: cover, title, platforms and the actions available for it.
+
+    A game can have a row in several lists; its state is read from the main window and the library, so they all agree.
+    """
 
     def __init__(self, main_window, game: dict):
         super().__init__(title=GLib.markup_escape_text(game["title"]), activatable=False)
         self.main_window = main_window
         self.game = game
-        self.key_id = None       # download key, when the game was bought
-        self.entry = None        # installed by this app
-        self.itch_entry = None   # installed by the itch app
-        self.cover = Gtk.Picture(content_fit=Gtk.ContentFit.COVER, width_request=63, height_request=50)
-        self.cover.add_css_class("card")
-        self.add_prefix(self.cover)
+        self.sort_key = game["title"].casefold()  # also what the search matches
+        # The cover: a spinner until it is downloaded, a game icon when there is none. It is an overlay on a box of
+        # fixed size, since a picture alone grows to the size of its image.
+        self.cover = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.cover.add_named(spinner(20, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER), "loading")
+        self.picture = Gtk.Picture(content_fit=Gtk.ContentFit.COVER)
+        self.cover.add_named(self.picture, "image")
+        self.cover.add_named(Gtk.Image(icon_name="applications-games-symbolic", pixel_size=24, css_classes=["dim-label"]), "none")
+        self.cover.set_visible_child_name("loading" if game.get("cover_url") else "none")
+        frame = Gtk.Overlay(child=Gtk.Box(width_request=63, height_request=50), valign=Gtk.Align.CENTER,
+                            overflow=Gtk.Overflow.HIDDEN, css_classes=["card"])
+        frame.add_overlay(self.cover)
+        self.add_prefix(frame)
         self.platforms = Gtk.Label(css_classes=["dim-label", "caption"], valign=Gtk.Align.CENTER)
         self.add_suffix(self.platforms)
+        # Shown in place of the buttons while the game is being installed or removed.
+        self.busy_spinner = spinner(16, valign=Gtk.Align.CENTER, tooltip_text="Working…")
+        self.add_suffix(self.busy_spinner)
+        self.store_button = self._add_button("web-browser-symbolic", "Open on itch.io",
+                                             lambda row: main_window.open_url(row.game["url"]))
         self.install_button = self._add_button("folder-download-symbolic", "Install", main_window.on_install)
         self.play_button = self._add_button("media-playback-start-symbolic", "Play", main_window.on_play, "suggested-action")
+        self.stop_button = self._add_button("media-playback-stop-symbolic", "Stop the game", main_window.on_stop, "destructive-action")
         self.folder_button = self._add_button("folder-open-symbolic", "Open folder", main_window.on_open_folder)
         self.exe_button = self._add_button("application-x-executable-symbolic", "Change executable", main_window.on_change_exe)
         self.remove_button = self._add_button("user-trash-symbolic", "Remove", main_window.on_remove)
@@ -76,33 +102,117 @@ class GameRow(Adw.ActionRow):
         return button
 
     @property
+    def key_id(self) -> int | None:
+        """Download key, when the game was bought."""
+        return self.main_window.key_ids.get(self.game["id"])
+
+    @property
+    def entry(self) -> dict | None:
+        """Installed by this app."""
+        return self.main_window.library.games.get(str(self.game["id"]))
+
+    @property
+    def itch_entry(self) -> dict | None:
+        """Installed by the itch app."""
+        return self.main_window.itch_entries.get(self.game["id"])
+
+    @property
     def installed(self) -> dict | None:
         return self.entry or self.itch_entry
 
     def refresh(self):
         installed = self.installed
+        running = self.game["id"] in self.main_window.running
+        working = self.game["id"] in self.main_window.working
+        update = self.game["id"] in self.main_window.updates
+        browser_game = self.game.get("type") == "html"
+        not_bought = self.key_id is None and self.game.get("min_price", 0) > 0
         if installed:
             platform = PLATFORM_LABELS.get(installed["platform"], installed["platform"] or "unknown platform")
             via = " via Proton" if installed["platform"] == "windows" else ""
-            source = "" if self.entry else " by the itch app"
-            subtitle = f"Installed{source} · {platform}{via}"
+            state = "Running" if running else "Installed" + ("" if self.entry else " by the itch app")
+            subtitle = f"{state} · {platform}{via}"
+            if update:
+                subtitle += " · update available"
             if not installed.get("exe"):
                 subtitle += " · no executable found"
+        elif browser_game:
+            subtitle = "Browser game: play it on itch.io"
+        elif not_bought:
+            subtitle = "Not installed · paid and not bought: only its demos, if any, can be installed"
         elif api.platforms(self.game) == ["windows"]:
             subtitle = "Not installed · Windows only, runs through Proton"
         else:
             subtitle = "Not installed"
         self.set_subtitle(GLib.markup_escape_text(subtitle))
         self.platforms.set_text(" / ".join(PLATFORM_LABELS[p] for p in api.platforms(self.game)))
-        self.play_button.set_visible(bool(installed and installed.get("exe")))
-        self.folder_button.set_visible(bool(installed))
-        self.exe_button.set_visible(bool(installed))
-        self.remove_button.set_visible(bool(self.entry))
-        self.install_button.set_tooltip_text("Reinstall" if self.entry else "Install")
+        # While it runs, its files must stay: no reinstall or removal, and Stop in place of Play.
+        idle = not working and not running
+        self.busy_spinner.set_visible(working)
+        self.store_button.set_visible(idle and not installed and (browser_game or not_bought))
+        self.install_button.set_visible(idle and not browser_game)
+        self.play_button.set_visible(idle and bool(installed and installed.get("exe")))
+        self.stop_button.set_visible(running)
+        self.folder_button.set_visible(not working and bool(installed))
+        self.exe_button.set_visible(idle and bool(installed))
+        self.remove_button.set_visible(idle and bool(self.entry))
+        self.install_button.set_icon_name("software-update-available-symbolic" if update else "folder-download-symbolic")
+        self.install_button.set_tooltip_text("Update to the new version" if update else "Reinstall" if self.entry else "Install")
 
     @on_main_thread
-    def set_cover(self, path: Path):
-        self.cover.set_filename(str(path))
+    def set_cover(self, path: Path | None):
+        """Show the downloaded cover, or the placeholder when there is none."""
+        if path:
+            self.picture.set_filename(str(path))
+        self.cover.set_visible_child_name("image" if path else "none")
+
+
+class GameList:
+    """A list of games kept sorted by title, one row per game: the Installed and Library tabs."""
+
+    def __init__(self, main_window, empty_text: str):
+        self.main_window = main_window
+        self.empty_text = empty_text
+        self.query = ""
+        self.rows: dict[int, GameRow] = {}
+        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], valign=Gtk.Align.START,
+                                   margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+        # GTK keeps the rows in order and filtered as they are added, also in libraries of thousands of games.
+        self.listbox.set_sort_func(lambda a, b: (a.sort_key > b.sort_key) - (a.sort_key < b.sort_key))
+        self.listbox.set_filter_func(lambda row: self.query in row.sort_key)
+        # Shown when no row is visible: the list is empty, or the search matches none.
+        self.placeholder = Gtk.Label(label=empty_text, wrap=True, css_classes=["dim-label"],
+                                     margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+        self.listbox.set_placeholder(self.placeholder)
+
+    def filter(self, query: str):
+        """Show only the games whose title contains query (casefolded); all of them when it is empty."""
+        self.query = query
+        self.listbox.invalidate_filter()
+        self.placeholder.set_label("No game matches the search." if query else self.empty_text)
+
+    def fill(self, games: list[dict]):
+        """Replace the rows with these games; for a game listed twice the first entry wins."""
+        # Row by row: remove_all() would also drop the placeholder.
+        for row in self.rows.values():
+            self.listbox.remove(row)
+        self.rows = {}
+        for game in games:
+            self.add(game)
+
+    def add(self, game: dict) -> GameRow:
+        """The row of a game, added when missing."""
+        row = self.rows.get(game["id"])
+        if row is None:
+            row = self.rows[game["id"]] = GameRow(self.main_window, game)
+            row.refresh()
+            self.listbox.append(row)
+        return row
+
+    def remove(self, game_id: int):
+        row = self.rows.pop(game_id, None)
+        if row:
+            self.listbox.remove(row)
 
 
 class MainWindow(Adw.ApplicationWindow):
@@ -111,7 +221,13 @@ class MainWindow(Adw.ApplicationWindow):
         self.cfg = config.load()
         self.library = Library()
         self.client = None
-        self.rows: dict[int, GameRow] = {}
+        self.key_ids: dict[int, int] = {}        # download key of each bought game
+        self.itch_entries: dict[int, dict] = {}  # games installed by the itch app
+        self.collection_rows: list[GameRow] = []
+        self.collection_groups: list[tuple[Adw.PreferencesGroup, list[GameRow]]] = []
+        self.working: set[int] = set()            # games being installed, removed or stopped
+        self.updates: set[int] = set()            # installed games with a new version on itch.io
+        self.running: dict[int, subprocess.Popen] = {}
         self.busy = False
         self.cancel = threading.Event()
 
@@ -119,8 +235,10 @@ class MainWindow(Adw.ApplicationWindow):
         self.set_content(self.toasts)
         view = Adw.ToolbarView()
         self.toasts.set_child(view)
-        header = Adw.HeaderBar()
+        self.header = header = Adw.HeaderBar()
         view.add_top_bar(header)
+        # Installed, Library and Collections tabs; they take the place of the window title once signed in.
+        self.view_switcher = Adw.ViewSwitcher(policy=Adw.ViewSwitcherPolicy.WIDE)
         self.refresh_button = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh library")
         self.refresh_button.connect("clicked", lambda _button: self.load_library())
         header.pack_start(self.refresh_button)
@@ -130,8 +248,18 @@ class MainWindow(Adw.ApplicationWindow):
         menu.append("Website", "win.website")
         menu.append("About", "win.about")
         header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu))
+        # Search, always shown below the header once signed in: filters every tab by title. Typing anywhere in the
+        # window goes into it, Ctrl+F focuses it, Escape empties it.
+        self.search_entry = Gtk.SearchEntry(placeholder_text="Search games (Ctrl+F)", hexpand=True)
+        self.search_entry.connect("search-changed", lambda _entry: self.apply_search())
+        self.search_entry.connect("stop-search", lambda entry: entry.set_text(""))
+        self.search_box = Adw.Clamp(maximum_size=600, child=self.search_entry, visible=False,
+                                    margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+        view.add_top_bar(self.search_box)
+        app.set_accels_for_action("win.search", ["<Control>f"])
         for name, callback in (("preferences", self.on_preferences), ("logout", self.on_logout),
-                               ("website", lambda: self.open_url(WEBSITE_URL)), ("about", self.on_about)):
+                               ("website", lambda: self.open_url(WEBSITE_URL)), ("about", self.on_about),
+                               ("search", lambda: self.client and self.search_entry.grab_focus())):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", lambda _action, _param, callback=callback: callback())
             self.add_action(action)
@@ -141,6 +269,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.stack.add_named(self._build_login(), "login")
         self.stack.add_named(self._build_library(), "library")
         if self.cfg["api_key"]:
+            # Signed in before: straight to the library, loading, instead of a flash of the login page.
+            self.show_loading("Connecting to itch.io…")
             self.connect_with_key(self.cfg["api_key"])
 
     # Login -----------------------------------------------------------------------------------------------------
@@ -178,8 +308,12 @@ class MainWindow(Adw.ApplicationWindow):
             import_button.connect("clicked", self.on_import_key)
             buttons.append(import_button)
         box.append(buttons)
+        status = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        self.login_spinner = spinner(16, visible=False)
+        status.append(self.login_spinner)
         self.login_status = Gtk.Label(css_classes=["dim-label"], wrap=True)
-        box.append(self.login_status)
+        status.append(self.login_status)
+        box.append(status)
         page.set_child(box)
         self.refresh_login_page()
         return page
@@ -195,9 +329,13 @@ class MainWindow(Adw.ApplicationWindow):
         # The GTK launchers hand an activation token to the opened app, so on Wayland it comes to the front.
         Gtk.UriLauncher(uri=url).launch(self, None, None)
 
+    def login_message(self, text: str, waiting: bool = False):
+        self.login_status.set_text(text)
+        self.login_spinner.set_visible(waiting)
+
     def on_oauth_login(self, _button):
         client_id = self.cfg.get("oauth_client_id", "").strip()
-        self.login_status.set_text("Waiting for the authorization in your browser…")
+        self.login_message("Waiting for the authorization in your browser…", waiting=True)
         self.oauth_button.set_sensitive(False)
 
         def work():
@@ -215,13 +353,13 @@ class MainWindow(Adw.ApplicationWindow):
         if key:
             self.connect_with_key(key)
         else:
-            self.login_status.set_text("No logged-in profile found in the itch app.")
+            self.login_message("No logged-in profile found in the itch app.")
 
     def connect_with_key(self, key: str):
         if not key:
-            self.login_status.set_text("Enter an API key.")
+            self.login_message("Enter an API key.")
             return
-        self.login_status.set_text("Connecting…")
+        self.login_message("Connecting…", waiting=True)
         client = ItchClient(key)
 
         def work():
@@ -236,7 +374,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     @on_main_thread
     def login_failed(self, message: str):
-        self.login_status.set_text(message)
+        self.login_message(message)
         self.oauth_button.set_sensitive(True)
         self.stack.set_visible_child_name("login")
 
@@ -246,9 +384,12 @@ class MainWindow(Adw.ApplicationWindow):
         if self.cfg["api_key"] != client.api_key:
             self.cfg["api_key"] = client.api_key
             config.save(self.cfg)
-        self.login_status.set_text("")
+        self.login_message("")
         self.oauth_button.set_sensitive(True)
         self.set_title(f"{APP_TITLE} · {user.get('username', '')}")
+        self.header.set_title_widget(self.view_switcher)
+        self.search_box.set_visible(True)
+        self.search_entry.set_key_capture_widget(self)
         self.stack.set_visible_child_name("library")
         self.load_library()
 
@@ -258,17 +399,44 @@ class MainWindow(Adw.ApplicationWindow):
         self.client = None
         self.key_entry.set_text("")
         self.set_title(APP_TITLE)
+        self.header.set_title_widget(None)
+        self.search_entry.set_text("")
+        self.search_box.set_visible(False)
+        self.search_entry.set_key_capture_widget(None)
         self.stack.set_visible_child_name("login")
 
     # Library ---------------------------------------------------------------------------------------------------
 
     def _build_library(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], valign=Gtk.Align.START,
-                                   margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
-        box.append(Gtk.ScrolledWindow(child=Adw.Clamp(maximum_size=1100, child=self.listbox), vexpand=True))
+        views = Adw.ViewStack()
 
-        status = Gtk.Box(spacing=12, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+        def add_tab(child, name, title, icon):
+            views.add_titled_with_icon(Gtk.ScrolledWindow(child=Adw.Clamp(maximum_size=1100, child=child)), name, title, icon)
+
+        # The first tab, shown at start: what is on this computer, to play it or remove it.
+        self.installed_list = GameList(self, "No games installed yet: install one from the Library or the Collections tab.")
+        add_tab(self.installed_list.listbox, "installed", "Installed", "drive-harddisk-symbolic")
+        self.library_list = GameList(self, "No games yet: buy one on itch.io, or install one with the itch app, then refresh.")
+        add_tab(self.library_list.listbox, "library", "Library", "applications-games-symbolic")
+        # One group per collection of the user, filled by show_collections().
+        self.collections_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24,
+                                       margin_top=18, margin_bottom=18, margin_start=18, margin_end=18)
+        add_tab(self.collections_box, "collections", "Collections", "starred-symbolic")
+        self.view_switcher.set_stack(views)
+        # Covers the tabs while there is nothing to show yet (see show_loading).
+        loading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        loading.append(spinner(32, halign=Gtk.Align.CENTER))
+        self.loading_label = Gtk.Label(css_classes=["dim-label"])
+        loading.append(self.loading_label)
+        self.library_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.library_stack.add_named(views, "views")
+        self.library_stack.add_named(loading, "loading")
+        box.append(self.library_stack)
+
+        status = Gtk.Box(spacing=8, margin_top=6, margin_bottom=6, margin_start=12, margin_end=12)
+        self.status_spinner = spinner(16, visible=False, valign=Gtk.Align.CENTER)
+        status.append(self.status_spinner)
         self.status_label = Gtk.Label(xalign=0, hexpand=True)
         self.status_label.set_ellipsize(Pango.EllipsizeMode.END)
         status.append(self.status_label)
@@ -290,9 +458,17 @@ class MainWindow(Adw.ApplicationWindow):
         box.append(self.log_revealer)
         return box
 
+    def show_loading(self, text: str):
+        """Show the library page with a spinner in place of the tabs, while there is nothing to list yet."""
+        self.loading_label.set_text(text)
+        self.library_stack.set_visible_child_name("loading")
+        self.stack.set_visible_child_name("library")
+
     def load_library(self):
         self.refresh_button.set_sensitive(False)
-        self.set_status("Loading library…")
+        if not self.library_list.rows and not self.collection_rows:
+            self.show_loading("Loading your library and collections…")
+        self.set_status("Loading library and collections…", busy=True)
 
         def work():
             try:
@@ -300,10 +476,19 @@ class MainWindow(Adw.ApplicationWindow):
             except ItchError as exc:
                 self.toast(f"Could not load your purchases: {exc}")
                 keys = []
+            try:
+                collections = [(collection, self.client.collection_games(collection["id"]))
+                               for collection in self.client.collections()]
+            except ItchError as exc:
+                self.toast(f"Could not load your collections: {exc}")
+                collections = []
+            repaired = self.library.repair()
+            if repaired:
+                self.toast(f"Found the executable of {', '.join(repaired)}")
             itch_games = itchapp.installed_games()
             for itch_entry in itch_games:
                 itch_entry["exe"] = self._itch_exe(itch_entry)
-            self.populate(keys, itch_games)
+            self.populate(keys, itch_games, collections)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -317,53 +502,130 @@ class MainWindow(Adw.ApplicationWindow):
         return candidates[0] if candidates else ""
 
     @on_main_thread
-    def populate(self, keys: list[dict], itch_games: list[dict]):
-        self.listbox.remove_all()
-        self.rows = {}
-        for key in keys:
-            self._row(key["game"]).key_id = key["id"]
-        for itch_entry in itch_games:
-            self._row(itch_entry["game"]).itch_entry = itch_entry
-        for entry in self.library.games.values():
-            self._row(entry["game"]).entry = entry
-        for row in sorted(self.rows.values(), key=lambda row: row.game["title"].lower()):
-            row.refresh()
-            self.listbox.append(row)
+    def populate(self, keys: list[dict], itch_games: list[dict], collections: list[tuple[dict, list[dict]]]):
+        """Fill the tabs: installed games (by this app or the itch app), the library (those plus the purchases) and the
+        collections."""
+        self.key_ids = {key["game"]["id"]: key["id"] for key in keys}
+        self.itch_entries = {itch_entry["game"]["id"]: itch_entry for itch_entry in itch_games}
+        installed = [itch_entry["game"] for itch_entry in itch_games] + [entry["game"] for entry in self.library.games.values()]
+        self.installed_list.fill(installed)
+        self.library_list.fill([key["game"] for key in keys] + installed)
+        self.show_collections(collections)
+        self.apply_search()
+        self.library_stack.set_visible_child_name("views")
         self.set_status(self._count_text())
         self.refresh_button.set_sensitive(True)
-        threading.Thread(target=self._fetch_covers, args=(list(self.rows.values()),), daemon=True).start()
+        threading.Thread(target=self._fetch_covers, args=(self._all_rows(),), daemon=True).start()
+        threading.Thread(target=self._check_updates, args=(list(self.library.games),), daemon=True).start()
 
-    def _row(self, game: dict) -> GameRow:
-        row = self.rows.get(game["id"])
-        if row is None:
-            row = self.rows[game["id"]] = GameRow(self, game)
-        return row
+    def show_collections(self, collections: list[tuple[dict, list[dict]]]):
+        while child := self.collections_box.get_first_child():
+            self.collections_box.remove(child)
+        self.collection_rows, self.collection_groups = [], []
+        for collection, games in collections:
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(collection["title"]))
+            rows = [GameRow(self, game) for game in games]
+            for row in rows:
+                row.refresh()
+                group.add(row)
+            self.collection_rows += rows
+            self.collection_groups.append((group, rows))
+            self.collections_box.append(group)
+        if not collections:
+            self.collections_box.append(Adw.StatusPage(
+                icon_name="starred-symbolic", title="No collections",
+                description="Add games to a collection on itch.io, such as your wishlist, then refresh: they show up here "
+                            "and the free ones can be installed."))
+
+    def apply_search(self):
+        """Show, in every tab, only the games whose title contains the search text."""
+        query = self.search_entry.get_text().strip().casefold()
+        self.installed_list.filter(query)
+        self.library_list.filter(query)
+        for group, rows in self.collection_groups:
+            shown = 0
+            for row in rows:
+                row.set_visible(query in row.sort_key)
+                shown += row.get_visible()
+            group.set_description(f"{shown} of {len(rows)} games match" if query else f"{len(rows)} games")
+
+    def _all_rows(self) -> list[GameRow]:
+        return [*self.installed_list.rows.values(), *self.library_list.rows.values(), *self.collection_rows]
+
+    def _rows_of(self, game_id: int) -> list[GameRow]:
+        """Every row of a game: in each tab and each collection that holds it."""
+        return [row for row in self._all_rows() if row.game["id"] == game_id]
 
     def _count_text(self) -> str:
-        if not self.rows:
-            return "No games yet: buy one on itch.io or install one with the itch app, then refresh."
-        return f"{len(self.rows)} games"
+        if not self.library_list.rows and not self.collection_rows:
+            return "No games yet: buy one or add one to a collection on itch.io, or install one with the itch app, then refresh."
+        text = f"{len(self.installed_list.rows)} installed · {len(self.library_list.rows)} in your library"
+        if self.collection_rows:
+            text += f" · {len(self.collection_rows)} in your collections"
+        return text
 
     def _fetch_covers(self, rows: list[GameRow]):
+        """Show the covers, downloading the missing ones a few at a time; each game's is fetched once for all its rows."""
         COVER_DIR.mkdir(parents=True, exist_ok=True)
+        rows_by_game: dict[int, list[GameRow]] = {}
         for row in rows:
-            url = row.game.get("cover_url")
-            if not url:
-                continue
-            suffix = Path(urllib.parse.urlparse(url).path).suffix or ".png"
-            path = COVER_DIR / f"{row.game['id']}{suffix}"
-            if not path.exists():
-                try:
-                    api.download(url, path)
-                except ItchError:
-                    continue
-            row.set_cover(path)
+            rows_by_game.setdefault(row.game["id"], []).append(row)
+
+        def fetch(game_rows: list[GameRow]):
+            game = game_rows[0].game
+            path = None
+            if url := game.get("cover_url"):
+                path = COVER_DIR / f"{game['id']}{Path(urllib.parse.urlparse(url).path).suffix or '.png'}"
+                if not path.exists():
+                    try:
+                        api.download(url, path)
+                    except ItchError:
+                        path = None
+            for row in game_rows:
+                row.set_cover(path)
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            pool.map(fetch, rows_by_game.values())
+
+    def _installable_uploads(self, game_id: int, key_id: int | None) -> list[dict]:
+        """The builds of a game this app can install, Linux first. Builds that state no platform are kept, last:
+        install() reads the platform from their files."""
+        uploads = [u for u in self.client.uploads(game_id, key_id)
+                   if u.get("type", "default") == "default" and api.platforms(u) != ["osx"]]
+        uploads.sort(key=lambda u: min((PLATFORM_ORDER.get(p, 9) for p in api.platforms(u)), default=len(PLATFORM_ORDER)))
+        return uploads
+
+    def _check_updates(self, game_ids: list[str]):
+        """Ask itch.io, a few games at a time, for the builds the games installed by this app offer now. Games installed
+        by the itch app are updated by the itch app."""
+        def fetch(game_id: str):
+            try:
+                return game_id, self._installable_uploads(int(game_id), self.key_ids.get(int(game_id)))
+            except ItchError:
+                return game_id, None
+
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            found = {game_id: uploads for game_id, uploads in pool.map(fetch, game_ids) if uploads is not None}
+        self.show_updates(found)
+
+    @on_main_thread
+    def show_updates(self, uploads_by_game: dict[str, list[dict]]):
+        outdated = self.library.outdated(uploads_by_game)
+        updates = {int(game_id) for game_id in outdated}
+        changed, self.updates = updates ^ self.updates, updates
+        for game_id in changed:
+            for row in self._rows_of(game_id):
+                row.refresh()
+        if outdated:
+            self.toast("Update available: " + ", ".join(self.library.games[game_id]["game"]["title"] for game_id in outdated))
 
     # Status and log --------------------------------------------------------------------------------------------
 
     @on_main_thread
-    def set_status(self, text: str):
+    def set_status(self, text: str, busy: bool = False):
+        """Text of the status bar; busy shows a spinner next to it, for work without a measurable progress."""
         self.status_label.set_text(text)
+        self.status_spinner.set_visible(busy)
 
     @on_main_thread
     def toast(self, message: str):
@@ -395,6 +657,8 @@ class MainWindow(Adw.ApplicationWindow):
             text = f"Unpacking… {done} of {total} files" if total else "Unpacking…"
             self.cancel_button.set_visible(False)
         self.status_label.set_text(text)
+        # Without a total (e.g. 7z and rar archives are unpacked in one go) the bar cannot move: the spinner does.
+        self.status_spinner.set_visible(not total)
         if total:
             self.progress.set_fraction(done / total)
         else:
@@ -409,16 +673,16 @@ class MainWindow(Adw.ApplicationWindow):
         self.busy = True
         self.cancel.clear()
         self.show_progress(True)
-        self.set_status(f"Preparing {row.game['title']}…")
+        self.set_status(f"Preparing {row.game['title']}…", busy=True)
+        self.set_working(row.game["id"], True)
 
         def work():
             try:
-                uploads = [u for u in self.client.uploads(row.game["id"], row.key_id)
-                           if u.get("type", "default") == "default" and api.platforms(u)]
-                uploads.sort(key=lambda u: min(PLATFORM_ORDER.get(p, 9) for p in api.platforms(u)))
+                uploads = self._installable_uploads(row.game["id"], row.key_id)
                 if not uploads:
                     raise ItchError("this game has no downloadable Linux or Windows build")
-                upload = self.ask_upload(row.game["title"], uploads) if len(uploads) > 1 else uploads[0]
+                installed_upload = row.entry["upload_id"] if row.entry else None
+                upload = self.ask_upload(row.game["title"], uploads, installed_upload) if len(uploads) > 1 else uploads[0]
                 if upload is None:
                     raise api.Cancelled()
                 entry = self.library.install(self.client, row.game, upload, row.key_id, self.cfg["install_dir"],
@@ -429,19 +693,24 @@ class MainWindow(Adw.ApplicationWindow):
             except (ItchError, OSError, subprocess.CalledProcessError) as exc:
                 self.toast(f"Installation failed: {exc}")
             finally:
-                self.install_finished()
+                self.install_finished(row.game["id"])
 
         threading.Thread(target=work, daemon=True).start()
 
-    def ask_upload(self, title: str, uploads: list[dict]) -> dict | None:
-        """Ask which build to install; blocks the calling worker thread until the user answers."""
+    def ask_upload(self, title: str, uploads: list[dict], selected_id: int | None = None) -> dict | None:
+        """Ask which build to install, the one with id selected_id proposed (the installed one, for an update or a
+        reinstall); blocks the calling worker thread until the user answers."""
         answered = threading.Event()
         choice = []
 
         def show():
-            labels = [f"{u['filename']} · {' / '.join(PLATFORM_LABELS.get(p, p) for p in api.platforms(u))}"
-                      f" · {human_size(u.get('size', 0))}" for u in uploads]
+            labels = []
+            for u in uploads:
+                platforms = " / ".join(PLATFORM_LABELS.get(p, p) for p in api.platforms(u)) or "platform not stated"
+                demo = " · demo" if "demo" in u.get("traits", []) else ""
+                labels.append(f"{u['filename']} · {platforms}{demo} · {human_size(u.get('size', 0))}")
             dropdown = Gtk.DropDown.new_from_strings(labels)
+            dropdown.set_selected(next((i for i, u in enumerate(uploads) if u["id"] == selected_id), 0))
             dialog = Adw.AlertDialog(heading=f"Install {title}", body="Several builds are available. Pick the one to install.")
             dialog.set_extra_child(dropdown)
             dialog.add_response("cancel", "Cancel")
@@ -464,15 +733,31 @@ class MainWindow(Adw.ApplicationWindow):
 
     @on_main_thread
     def install_done(self, row: GameRow, entry: dict):
-        row.entry = entry
-        row.refresh()
+        game_id = row.game["id"]
+        self.updates.discard(game_id)
+        # Now in the Installed tab, and in the library too when it was installed from a collection.
+        added = [game_list.add(row.game) for game_list in (self.installed_list, self.library_list)
+                 if game_id not in game_list.rows]
+        threading.Thread(target=self._fetch_covers, args=(added,), daemon=True).start()
+        for other in self._rows_of(game_id):
+            other.refresh()
         self.toast(f"{row.game['title']} installed" + ("" if entry["exe"] else ", but no executable was found"))
 
     @on_main_thread
-    def install_finished(self):
+    def install_finished(self, game_id: int):
         self.busy = False
         self.show_progress(False)
         self.set_status(self._count_text())
+        self.set_working(game_id, False)
+
+    def set_working(self, game_id: int, working: bool):
+        """Mark a game as being installed, removed or stopped: its rows show a spinner in place of the buttons meanwhile."""
+        if working:
+            self.working.add(game_id)
+        else:
+            self.working.discard(game_id)
+        for row in self._rows_of(game_id):
+            row.refresh()
 
     def on_play(self, row: GameRow):
         entry = row.installed
@@ -483,12 +768,17 @@ class MainWindow(Adw.ApplicationWindow):
         title = row.game["title"]
         self.log_toggle.set_active(True)
         self._log(f"▶ {title}: {exe}")
+        if not self.busy:
+            self.set_status(f"Starting {title}…", busy=True)
+
+        game_id = row.game["id"]
 
         def work():
             try:
-                launcher.launch(exe, entry["platform"], row.game["id"], self.cfg, self.append_log,
-                                lambda code: self.toast(f"{title} exited with code {code}"),
-                                lambda done, total: self.on_progress("proton", done, total))
+                process = launcher.launch(exe, entry["platform"], game_id, self.cfg, self.append_log,
+                                          lambda code: self.game_exited(game_id, title, code),
+                                          lambda done, total: self.on_progress("proton", done, total))
+                self.game_started(game_id, process)
             except (ItchError, OSError) as exc:
                 self.toast(f"Could not start {title}: {exc}")
             self.launch_started()
@@ -500,6 +790,44 @@ class MainWindow(Adw.ApplicationWindow):
         if not self.busy:
             self.show_progress(False)
             self.set_status(self._count_text())
+
+    @on_main_thread
+    def game_started(self, game_id: int, process: subprocess.Popen):
+        # A game that is already over (its exit was handled first) is not marked as running.
+        if process.poll() is None:
+            self.running[game_id] = process
+            for row in self._rows_of(game_id):
+                row.refresh()
+
+    @on_main_thread
+    def game_exited(self, game_id: int, title: str, code: int):
+        self.running.pop(game_id, None)
+        self.set_working(game_id, False)
+        if not self.busy:
+            self.set_status(self._count_text())
+        self.toast(f"{title} exited with code {code}")
+
+    def on_stop(self, row: GameRow):
+        title = row.game["title"]
+        dialog = Adw.AlertDialog(heading=f"Stop {title}?",
+                                 body="The game and every process it started are closed at once, even if it does not "
+                                      "respond. Progress the game has not saved is lost.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("stop", "Stop")
+        dialog.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def on_response(_dialog, response):
+            process = self.running.get(row.game["id"])
+            if response != "stop" or process is None:
+                return
+            self._log(f"■ Stopping {title}")
+            if not self.busy:
+                self.set_status(f"Stopping {title}…", busy=True)
+            self.set_working(row.game["id"], True)
+            threading.Thread(target=launcher.stop, args=(process, row.game["id"]), daemon=True).start()
+
+        dialog.connect("response", on_response)
+        dialog.present(self)
 
     def on_open_folder(self, row: GameRow):
         Gtk.FileLauncher(file=Gio.File.new_for_path(row.installed["path"])).launch(self, None, None)
@@ -524,7 +852,8 @@ class MainWindow(Adw.ApplicationWindow):
             if response == "save":
                 entry["exe"] = candidates[dropdown.get_selected()]
                 self.library.set_exe(row.game["id"], entry["exe"], own=row.entry is not None)
-                row.refresh()
+                for other in self._rows_of(row.game["id"]):
+                    other.refresh()
 
         dialog.connect("response", on_response)
         dialog.present(self)
@@ -539,6 +868,9 @@ class MainWindow(Adw.ApplicationWindow):
 
         def on_response(_dialog, response):
             if response == "remove":
+                if not self.busy:
+                    self.set_status(f"Removing {row.game['title']}…", busy=True)
+                self.set_working(row.game["id"], True)
                 threading.Thread(target=self._remove, args=(row,), daemon=True).start()
 
         dialog.connect("response", on_response)
@@ -550,8 +882,16 @@ class MainWindow(Adw.ApplicationWindow):
 
     @on_main_thread
     def removed(self, row: GameRow):
-        row.entry = None
-        row.refresh()
+        game_id = row.game["id"]
+        self.updates.discard(game_id)
+        if row.itch_entry is None:
+            self.installed_list.remove(game_id)
+            if row.key_id is None:
+                # Not bought: it was in the library only while installed.
+                self.library_list.remove(game_id)
+        if not self.busy:
+            self.set_status(self._count_text())
+        self.set_working(game_id, False)
         self.toast(f"{row.game['title']} removed")
 
     # Dialogs ---------------------------------------------------------------------------------------------------

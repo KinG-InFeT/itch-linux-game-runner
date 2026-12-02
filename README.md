@@ -5,7 +5,8 @@
 Website: <https://itch-runner.luongovincenzo.it>
 
 A small GTK 4 desktop app for Ubuntu 24.04 and later (tested on 24.04 and 26.04) that connects to your itch.io
-account, downloads the games you own and runs the **Windows-only** ones through Proton. Steam is not required: the app downloads
+account, downloads the games you own and the free games of your collections (such as your wishlist), and runs the
+**Windows-only** ones through Proton. Steam is not required: the app downloads
 GE-Proton itself and starts it directly, the way Steam would, with one Wine prefix per game.
 
 Linux builds are run natively, and the games already installed by the official itch app are listed and
@@ -77,18 +78,46 @@ user only):
 
 ## How it works
 
+- **Tabs.** Installed (shown at start), Library and Collections, in the header. The search field below
+  them, always shown, filters every tab by title: typing anywhere in the window goes into it, Ctrl+F focuses it
+  and Escape empties it.
+- **Installed.** Only the games on this computer, to play them or remove them: the ones installed by this app
+  (with a Remove button) and the ones installed by the itch app (removed from the itch app itself).
 - **Library.** The purchases come from the itch.io API (`/profile/owned-keys`); the games installed by the
-  itch app are read from its database (`~/.config/itch/db/butler.db`, read-only).
+  itch app are read from its database (`~/.config/itch/db/butler.db`, read-only). Games installed from a
+  collection are listed here too while they are installed. Lists are sorted by title.
+- **Collections.** The Collections tab shows your itch.io collections, such as
+  the wishlist (`/profile/collections`), one group each, in the collection's order. Free games install without
+  buying anything; games you own are installed with your purchase. Paid games you have not bought can only install
+  the demo builds their page offers, and have a button that opens their itch.io page; browser (HTML) games only
+  have that button.
 - **Install.** The app fetches the uploads of a game, lets you pick a build when there are several (Linux
-  builds are proposed first), downloads the archive with resume support and unpacks it into
-  `~/.local/share/itch-linux-game-runner/games/<game>/`. The best executable is picked automatically
-  (shallowest, named like the game, never an installer or crash handler) and can be changed from the row menu.
+  builds are proposed first, demos are marked), downloads the archive and unpacks it into
+  `~/.local/share/itch-linux-game-runner/games/<game>/`, keeping the executable permissions and the symbolic links
+  of Linux builds (links that would point outside the game folder are not created). A download whose connection drops resumes where it
+  stopped, up to five attempts; after that the partial file is kept and the next install continues it. The
+  platforms a build declares are checked against its unpacked files, since some developers declare none, or one
+  too many (a Windows-only build also marked as Linux): builds without one are proposed last, and when no declared
+  platform fits, a build holding a Linux executable runs natively, anything else through Proton. Games installed
+  by earlier versions that found no executable this way are fixed when the library loads, without downloading
+  them again. The best executable is picked automatically (shallowest, named like the game, never an
+  installer or crash handler) and can be changed from the row menu.
+- **Updates.** Each time the library loads (at start and with Refresh), the app asks itch.io, a few games at a time,
+  for the builds of the games it installed: a build pushed with butler, such as a devel channel, changes build
+  number at every push, any other file changes checksum. A changed or replaced build shows "update available" on
+  the game's row, with an update button in place of Reinstall; the build picker proposes the installed one. Games
+  installed by earlier versions, which kept no checksum, take the current file as theirs. Games installed by the
+  itch app are updated by the itch app.
 - **Saves of Unreal Engine games.** Development builds keep their settings and saves in `Saved/` folders next
   to the game, not in the prefix. When a game is reinstalled, updated or removed, the app moves them to
   `~/.local/share/itch-linux-game-runner/saved/<game id>/` and puts them back after the next install, into the
   project folder of the same name even when the new version's top folder is named differently. They replace the
   files of the same name the new version ships (some archives include the developer's own settings and saves).
-- **Launch.** Linux builds run natively. Windows builds run with Proton:
+- **Launch.** Linux builds run natively. Some bundle the glibc of the machine they were built on (`libc.so.6`,
+  `libm.so.6`, …), older than the system libraries it gets mixed with, so the game cannot start: before a Linux
+  game starts, these copies are renamed to `*.bundled` and the system's, backward compatible, is used (the log
+  says so). A folder that also bundles the dynamic loader is a complete runtime and is left alone. Windows builds
+  run with Proton:
   - the latest **GE-Proton** is downloaded from GitHub on the first launch (about 560 MB, SHA-512 verified)
     into `~/.local/share/itch-linux-game-runner/proton/`;
   - each game gets its own prefix in `~/.local/share/itch-linux-game-runner/prefixes/<game id>/`, which is
@@ -105,8 +134,11 @@ user only):
 - **Wayland.** The app is a native Wayland client. Games run through XWayland, with Proton's default X11 driver.
   Web pages and game folders are opened through GTK, which hands the browser or the file manager an activation
   token, so on Wayland they come to the front instead of opening behind the app.
-- **Log.** The output of the running game is shown in the app (Log button) and written to
-  `~/.local/share/itch-linux-game-runner/logs/<game id>.log`.
+- **Stop.** While a game runs, its Play button becomes Stop: after a confirmation it closes the game even when
+  it hangs, with every process it started (for Windows games, every process of its Wine prefix; a Linux game
+  that ignores the request is killed after 5 seconds). Reinstall and Remove are hidden while it runs.
+- **Log.** The output of the running game is shown in the app (Log button) and written, line by line, to
+  `~/.local/share/itch-linux-game-runner/logs/<game id>.log`, so it can be read while the game runs or hangs.
 
 ## Preferences
 
