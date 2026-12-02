@@ -14,10 +14,18 @@ launchable too.
 
 ## Screenshots
 
-The library: purchases from itch.io plus the games installed by the itch app, each with its platforms. Windows-only
-games are marked as running through Proton.
+The Library tab: purchases from itch.io plus the games installed by the itch app, each with its platforms.
+Windows-only games are marked as running through Proton. The search field filters every tab.
 
 ![Library](docs/screenshots/library.png)
+
+The Installed tab, shown at start: only the games on this computer, to play or remove them.
+
+![Installed](docs/screenshots/installed.png)
+
+The Collections tab: your itch.io collections, such as the wishlist. Free games install like the ones you bought.
+
+![Collections](docs/screenshots/collections.png)
 
 Napuland 2026, a Windows-only Unreal Engine 5 game, running through GE-Proton on Ubuntu 24.04 without Steam.
 
